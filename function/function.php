@@ -617,39 +617,470 @@ function base64_to_files($Base64, $userid) {
     ];
 }
 
-function convertGifToAnimatedWebp(string $source, string $destination, int $quality = 90): bool
+function checkWebpTool(string $tool): array
 {
-    if (extension_loaded('imagick')) {
-        try {
-            $gif = new Imagick();
+    static $cache = [];
+    if (isset($cache[$tool])) {
+        return $cache[$tool];
+    }
 
-            if (!file_exists($source)) {
+    if (!in_array($tool, ['gif2webp', 'webpmux'], true)) {
+        return $cache[$tool] = ['available' => false, 'version' => null, 'reason' => 'invalid_tool'];
+    }
+
+    if (!function_exists('proc_open')) {
+        return $cache[$tool] = ['available' => false, 'version' => null, 'reason' => 'proc_open_disabled'];
+    }
+
+    $isWindows = (PHP_OS_FAMILY === 'Windows');
+    $bin = $isWindows ? ($tool . '.exe') : $tool;
+
+    $cmd = [];
+    if (!$isWindows && is_executable('/usr/bin/timeout')) {
+        $cmd[] = '/usr/bin/timeout';
+        $cmd[] = '5s';
+    }
+    $cmd[] = $bin;
+    $cmd[] = '-version';
+
+    $pipes = [];
+    $proc = @proc_open($cmd, [
+        0 => ['pipe', 'r'],
+        1 => ['pipe', 'w'],
+        2 => ['pipe', 'w'],
+    ], $pipes, __DIR__);
+
+    if (!is_resource($proc)) {
+        return $cache[$tool] = ['available' => false, 'version' => null, 'reason' => 'not_installed'];
+    }
+
+    fclose($pipes[0]);
+    $stdout = trim((string)stream_get_contents($pipes[1]));
+    $stderr = trim((string)stream_get_contents($pipes[2]));
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    $exitCode = proc_close($proc);
+
+    if ($exitCode !== 0) {
+        return $cache[$tool] = ['available' => false, 'version' => null, 'reason' => 'not_installed'];
+    }
+
+    $rawVersion = $stdout !== '' ? $stdout : $stderr;
+    $version = strtok($rawVersion, "\r\n") ?: null;
+
+    return $cache[$tool] = [
+        'available' => true,
+        'version'   => $version,
+        'reason'    => null,
+    ];
+}
+
+function isAnimatedWebp(string $filePath): bool
+{
+    $fh = @fopen($filePath, 'rb');
+    if ($fh === false) {
+        return false;
+    }
+    $head = fread($fh, 30);
+    fclose($fh);
+
+    if ($head === false || strlen($head) < 21) {
+        return false;
+    }
+    if (substr($head, 0, 4) !== 'RIFF' || substr($head, 8, 4) !== 'WEBP') {
+        return false;
+    }
+    if (substr($head, 12, 4) !== 'VP8X') {
+        return false;
+    }
+
+    return (ord($head[20]) & 0x02) !== 0;
+}
+
+function reencodeAnimatedWebp(string $source, string $destination, int $maxWidth = 8192, int $maxHeight = 8192): bool
+{
+    if (!checkWebpTool('webpmux')['available']) {
+        return false;
+    }
+
+    if (!function_exists('proc_open') || !file_exists($source)) {
+        return false;
+    }
+
+    $realSource = realpath($source);
+    if ($realSource === false || !is_file($realSource)) {
+        return false;
+    }
+
+    $maxFileSize = 32 * 1024 * 1024; 
+    $maxFrames = 1200;
+    $maxTotalPixels = 134217728;
+    $timeoutSec = 15;
+
+    $fileSize = @filesize($realSource);
+    if ($fileSize === false || $fileSize === 0 || $fileSize > $maxFileSize) {
+        return false;
+    }
+
+    $isWindows  = (PHP_OS_FAMILY === 'Windows');
+    $webpmuxBin = $isWindows ? 'webpmux.exe' : 'webpmux';
+
+    $runWebpmux = function (array $args) use ($isWindows, $webpmuxBin, $timeoutSec): array {
+        $cmd = [];
+        if (!$isWindows) {
+            if (is_executable('/usr/bin/timeout')) {
+                $cmd[] = '/usr/bin/timeout';
+                $cmd[] = $timeoutSec . 's';
+            }
+            if (is_executable('/usr/bin/prlimit')) {
+                $cmd[] = '/usr/bin/prlimit';
+                $cmd[] = '--as=536870912';
+            }
+        }
+        $cmd[] = $webpmuxBin;
+        foreach ($args as $arg) {
+            $cmd[] = $arg;
+        }
+
+        $pipes = [];
+        $proc = @proc_open($cmd, [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ], $pipes, __DIR__);
+
+        if (!is_resource($proc)) {
+            return [-1, '', 'proc_open failed'];
+        }
+
+        fclose($pipes[0]);
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
+
+        $stdout = '';
+        $stderr = '';
+        $exitCode = -1;
+        $deadline = microtime(true) + $timeoutSec;
+
+        while (true) {
+            $status = proc_get_status($proc);
+            $stdout .= (string)stream_get_contents($pipes[1]);
+            $stderr .= (string)stream_get_contents($pipes[2]);
+
+            if (!$status['running']) {
+                $exitCode = (int)$status['exitcode'];
+                break;
+            }
+            if (microtime(true) > $deadline) {
+                proc_terminate($proc);
+                $stderr = 'timeout';
+                break;
+            }
+            usleep(2000);
+        }
+
+        $stdout .= (string)stream_get_contents($pipes[1]);
+        $stderr .= (string)stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $closeCode = proc_close($proc);
+        if ($exitCode === -1 && $stderr !== 'timeout') {
+            $exitCode = $closeCode;
+        }
+
+        return [$exitCode, $stdout, $stderr];
+    };
+
+    [$infoCode, $infoOut, $infoErr] = $runWebpmux(['-info', $realSource]);
+    if ($infoCode !== 0) {
+        actionLog(null, "error", "reencodeAnimatedWebp", null, "webpmux -info失敗: " . mb_substr(trim($infoErr), 0, 200), 4);
+        return false;
+    }
+
+    if (
+        !preg_match('/Canvas size:\s*(\d+)\s*x\s*(\d+)/i', $infoOut, $mSize) ||
+        !preg_match('/Number of frames:\s*(\d+)/i', $infoOut, $mCount)
+    ) {
+        return false;
+    }
+
+    $canvasW    = (int)$mSize[1];
+    $canvasH    = (int)$mSize[2];
+    $frameCount = (int)$mCount[1];
+
+    if (
+        $canvasW <= 0 || $canvasH <= 0 ||
+        $canvasW > $maxWidth || $canvasH > $maxHeight ||
+        $frameCount <= 0 || $frameCount > $maxFrames ||
+        ($canvasW * $canvasH * $frameCount) > $maxTotalPixels
+    ) {
+        return false;
+    }
+
+    $loopCount = 0;
+    if (preg_match('/Loop Count\s*:\s*(\d+)/i', $infoOut, $mLoop)) {
+        $loopCount = (int)$mLoop[1];
+    }
+
+    $stripTargets = [];
+    if (preg_match('/^Features present:\s*(.+)$/im', $infoOut, $mFeat)) {
+        $features = $mFeat[1];
+        if (preg_match('/\bICCP\b/i', $features)) {
+            $stripTargets[] = 'icc';
+        }
+        if (preg_match('/\bEXIF\b/i', $features)) {
+            $stripTargets[] = 'exif';
+        }
+        if (preg_match('/\bXMP\b/i', $features)) {
+            $stripTargets[] = 'xmp';
+        }
+    }
+
+    $tempFiles = [];
+    $currentInput = $realSource;
+
+    try {
+        if (!empty($stripTargets)) {
+            foreach ($stripTargets as $target) {
+                $nextOutput = tempnam(sys_get_temp_dir(), 'uwuzu_strip_');
+                if ($nextOutput === false) {
+                    return false;
+                }
+                $tempFiles[] = $nextOutput;
+
+                [$stripCode, , $stripErr] = $runWebpmux(['-strip', $target, $currentInput, '-o', $nextOutput]);
+                if ($stripCode !== 0 || !is_file($nextOutput) || @filesize($nextOutput) === 0) {
+                    actionLog(null, "error", "reencodeAnimatedWebp", null, "webpmux -strip {$target}失敗: " . mb_substr(trim($stripErr), 0, 200), 4);
+                    return false;
+                }
+                $currentInput = $nextOutput;
+            }
+        } else {
+            $nextOutput = tempnam(sys_get_temp_dir(), 'uwuzu_clean_');
+            if ($nextOutput === false) {
                 return false;
             }
-            $fileData = file_get_contents($source);
-            $gif->readImageBlob($fileData);
+            $tempFiles[] = $nextOutput;
 
-            $gif = $gif->coalesceImages();
-
-            foreach ($gif as $frame) {
-                $frame->setImageFormat('webp');
-                $frame->setImageCompressionQuality($quality);
-                $frame->stripImage();
+            [$loopCode, , $loopErr] = $runWebpmux(['-set', 'loop', (string)$loopCount, $currentInput, '-o', $nextOutput]);
+            if ($loopCode !== 0 || !is_file($nextOutput) || @filesize($nextOutput) === 0) {
+                actionLog(null, "error", "reencodeAnimatedWebp", null, "webpmux再構築失敗: " . mb_substr(trim($loopErr), 0, 200), 4);
+                return false;
             }
+            $currentInput = $nextOutput;
+        }
 
-            $outputData = $gif->getImagesBlob();
-            file_put_contents($destination, $outputData);
-
-            $gif->clear();
-            $gif->destroy();
-
-            return true;
-
-        } catch (Throwable $e) {
-            actionLog(null, "error", "convertGifToAnimatedWebp", null, $e->getMessage(), 4);
+        if (check_mime($currentInput) !== 'image/webp') {
             return false;
         }
-    }else{
+
+        $destDir = realpath(dirname($destination));
+        if ($destDir === false || !is_dir($destDir) || is_link($destination)) {
+            @unlink($currentInput);
+            actionLog(null, "error", "reencodeAnimatedWebp", null, "出力先パスが不正、またはシンボリックリンクです", 4);
+            return false;
+        }
+        $safeDestination = $destDir . DIRECTORY_SEPARATOR . basename($destination);
+
+        if (!@rename($currentInput, $safeDestination)) {
+            if (!@copy($currentInput, $safeDestination)) {
+                @unlink($currentInput);
+                return false;
+            }
+            @unlink($currentInput);
+        }
+
+        return true;
+
+    } finally {
+        foreach ($tempFiles as $tf) {
+            if (is_file($tf)) {
+                @unlink($tf);
+            }
+        }
+    }
+}
+
+function convertGifToAnimatedWebp(string $source, string $destination, int $quality = 90, int $maxWidth = 8192, int $maxHeight = 8192): bool
+{
+    if (!checkWebpTool('gif2webp')['available']) {
+        return false;
+    }
+
+    if (!function_exists('proc_open') || !file_exists($source)) {
+        return false;
+    }
+
+    $realSource = realpath($source);
+    if ($realSource === false || !is_file($realSource)) {
+        return false;
+    }
+
+    $maxFileSize = 32 * 1024 * 1024; 
+    $maxFrames = 1200;
+    $maxTotalPixels = 134217728;
+    $timeoutSec = 15;
+
+    $fileSize = @filesize($realSource);
+    if ($fileSize === false || $fileSize === 0 || $fileSize > $maxFileSize) {
+        return false;
+    }
+
+    $imgInfo = @getimagesize($realSource);
+    if ($imgInfo === false || $imgInfo[2] !== IMAGETYPE_GIF) {
+        return false;
+    }
+    $width  = (int)$imgInfo[0];
+    $height = (int)$imgInfo[1];
+    if ($width <= 0 || $height <= 0 || $width > $maxWidth || $height > $maxHeight) {
+        return false;
+    }
+
+    $fh = @fopen($realSource, 'rb');
+    if ($fh === false) {
+        return false;
+    }
+    $frameCount = 0;
+    $tail = '';
+    while (!feof($fh)) {
+        $chunk = fread($fh, 65536);
+        if ($chunk === false) {
+            break;
+        }
+        $buf = $tail . $chunk;
+        $frameCount += substr_count($buf, "\x21\xF9\x04");
+        if ($frameCount > $maxFrames) {
+            fclose($fh);
+            return false;
+        }
+        $tail = substr($buf, -2);
+    }
+    fclose($fh);
+
+    $frameCount = max(1, $frameCount);
+    if (($width * $height * $frameCount) > $maxTotalPixels) {
+        return false;
+    }
+
+    $tmpOutput = tempnam(sys_get_temp_dir(), 'uwuzu_webp_');
+    if ($tmpOutput === false) {
+        return false;
+    }
+
+    $q = max(1, min(100, (int)$quality));
+
+    $isWindows = (PHP_OS_FAMILY === 'Windows');
+    $gif2webpBin = $isWindows ? 'gif2webp.exe' : 'gif2webp';
+
+    $cmd = [];
+    if (!$isWindows) {
+        if (is_executable('/usr/bin/timeout')) {
+            $cmd[] = '/usr/bin/timeout';
+            $cmd[] = $timeoutSec . 's';
+        }
+        if (is_executable('/usr/bin/prlimit')) {
+            $cmd[] = '/usr/bin/prlimit';
+            $cmd[] = '--as=805306368';
+        }
+    }
+
+    $cmd[] = $gif2webpBin;
+    $cmd[] = '-quiet';
+    $cmd[] = '-lossy';
+    $cmd[] = '-q';
+    $cmd[] = (string)$q;
+    $cmd[] = '-m';
+    $cmd[] = '2';
+    $cmd[] = '-metadata';
+    $cmd[] = 'none';
+    $cmd[] = $realSource;
+    $cmd[] = '-o';
+    $cmd[] = $tmpOutput;
+
+    try {
+        $pipes = [];
+        $process = @proc_open($cmd, [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ], $pipes, __DIR__);
+
+        if (!is_resource($process)) {
+            @unlink($tmpOutput);
+            actionLog(null, "error", "convertGifToAnimatedWebp", null, "gif2webpプロセスの起動に失敗しました", 4);
+            return false;
+        }
+
+        fclose($pipes[0]);
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
+
+        $stderr = '';
+        $startTime = microtime(true);
+        $timedOut = false;
+        $exitCode = -1;
+
+        while (true) {
+            $status = proc_get_status($process);
+            stream_get_contents($pipes[1]);
+            $stderr .= (string)stream_get_contents($pipes[2]);
+
+            if (!$status['running']) {
+                $exitCode = (int)$status['exitcode'];
+                break;
+            }
+
+            if ((microtime(true) - $startTime) > $timeoutSec) {
+                $timedOut = true;
+                proc_terminate($process);
+                break;
+            }
+
+            usleep(50000);
+        }
+
+        $stderr .= (string)stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $closeCode = proc_close($process);
+        if ($exitCode === -1) {
+            $exitCode = $closeCode;
+        }
+
+        if (
+            $timedOut ||
+            $exitCode !== 0 ||
+            !file_exists($tmpOutput) ||
+            @filesize($tmpOutput) === 0 ||
+            check_mime($tmpOutput) !== 'image/webp'
+        ) {
+            @unlink($tmpOutput);
+            $reason = $timedOut ? 'timeout' : "exit={$exitCode} " . trim($stderr);
+            actionLog(null, "error", "convertGifToAnimatedWebp", null, "gif2webp変換失敗: " . mb_substr($reason, 0, 200), 4);
+            return false;
+        }
+
+        $destDir = realpath(dirname($destination));
+        if ($destDir === false || !is_dir($destDir) || is_link($destination)) {
+            @unlink($tmpOutput);
+            actionLog(null, "error", "convertGifToAnimatedWebp", null, "出力先パスが不正、またはシンボリックリンクです", 4);
+            return false;
+        }
+        $safeDestination = $destDir . DIRECTORY_SEPARATOR . basename($destination);
+
+        if (!@rename($tmpOutput, $safeDestination)) {
+            if (!@copy($tmpOutput, $safeDestination)) {
+                @unlink($tmpOutput);
+                return false;
+            }
+            @unlink($tmpOutput);
+        }
+
+        return true;
+
+    } catch (Throwable $e) {
+        @unlink($tmpOutput);
+        actionLog(null, "error", "convertGifToAnimatedWebp", null, $e->getMessage(), 4);
         return false;
     }
 }
@@ -660,20 +1091,27 @@ function resizeImage($filePath, $maxWidth, $maxHeight) {
         $imageType = check_mime($filePath);
         // 画像タイプに応じてリソースを作成
         if($imageType == "image/jpeg"){
-            $originalImage = imagecreatefromjpeg($filePath);
+            $originalImage = @imagecreatefromjpeg($filePath);
         } elseif($imageType == "image/png") {
-            $originalImage = imagecreatefrompng($filePath);
+            $originalImage = @imagecreatefrompng($filePath);
         } elseif($imageType == "image/webp") {
-            $originalImage = imagecreatefromwebp($filePath);
+            if (isAnimatedWebp($filePath)) {
+                return reencodeAnimatedWebp($filePath, $filePath, $maxWidth, $maxHeight);
+            }
+            $originalImage = @imagecreatefromwebp($filePath);
         } elseif($imageType == "image/bmp") {
-            $originalImage = imagecreatefrombmp($filePath);
+            $originalImage = @imagecreatefrombmp($filePath);
         } elseif($imageType == "image/gif"){
-            if(convertGifToAnimatedWebp($filePath, $filePath)){
+            if(convertGifToAnimatedWebp($filePath, $filePath, $maxWidth, $maxHeight)){
                 return true;
             }else{
                 return false;
             }
         } else {
+            return false;
+        }
+
+        if ($originalImage === false) {
             return false;
         }
 
@@ -1457,7 +1895,7 @@ function UploadUeusePhoto($fileInfo, $userid, $aibwm, $error_message = []) {
     delete_exif($extension, $fileInfo['tmp_name']);
 
     if (!resizeImage($fileInfo['tmp_name'], 8192, 8192)) {
-        $error_message[] = "画像の加工または安全性のチェックに失敗しました。(INVALID_IMAGE)";
+        $error_message[] = "画像の加工または安全性のチェックに失敗しました。(PHOTO_INVALID)";
         return null;
     }
 
@@ -1602,9 +2040,13 @@ function send_ueuse($userid,$rpUniqid,$ruUniqid,$ueuse,$photo1,$photo2,$photo3,$
             if(!($rate_count > $max_ueuse_rate_limit-1)){
                 if(empty($error_message)) {   
                     $save_photo1 = UploadUeusePhoto($photo1, $userid, $aibwm, $error_message);
+                    if($save_photo1 === null){$error_message[] = '画像のアップロード処理に失敗しました。(FILE_UPLOAD_DEKINAKATTA)';}
                     $save_photo2 = UploadUeusePhoto($photo2, $userid, $aibwm, $error_message);
+                    if($save_photo2 === null){$error_message[] = '画像のアップロード処理に失敗しました。(FILE_UPLOAD_DEKINAKATTA)';}
                     $save_photo3 = UploadUeusePhoto($photo3, $userid, $aibwm, $error_message);
+                    if($save_photo3 === null){$error_message[] = '画像のアップロード処理に失敗しました。(FILE_UPLOAD_DEKINAKATTA)';}
                     $save_photo4 = UploadUeusePhoto($photo4, $userid, $aibwm, $error_message);
+                    if($save_photo4 === null){$error_message[] = '画像のアップロード処理に失敗しました。(FILE_UPLOAD_DEKINAKATTA)';}
 
                     if (empty($video1['name'])) {
                         $save_video1 = "none";
@@ -1650,6 +2092,7 @@ function send_ueuse($userid,$rpUniqid,$ruUniqid,$ueuse,$photo1,$photo2,$photo3,$
                             $error_message[] = 'アップロード失敗！(5)エラーコード：' .$beforeUploadError.'';
                         }
                     }
+                    if($save_video1 === null){$error_message[] = '動画のアップロード処理に失敗しました。(FILE_UPLOAD_DEKINAKATTA)';}
 
                     if(empty($error_message)) {                
                         // 書き込み日時を取得
@@ -3119,7 +3562,7 @@ function cleanupOldLoginLogs($pdo) {
         $stmt->bindValue(':threshold', $threshold, PDO::PARAM_STR);
         $stmt->execute();
 
-        actionLog(null, "info", "cleanupOldLoginLogs", null, "".$stmt->rowCount()."件の古いログイン失敗履歴を削除しました！", 0);
+        // actionLog(null, "info", "cleanupOldLoginLogs", null, "".$stmt->rowCount()."件の古いログイン失敗履歴を削除しました！", 0);
         return true;
     } catch (Exception $e) {
         actionLog(null, "error", "cleanupOldLoginLogs", null, $e->getMessage(), 4);

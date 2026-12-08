@@ -40,10 +40,8 @@ for( $i=0;$i<$cnt;$i++ ){
 $serverinfofile = '../server/info.txt';
 $serverinfo = file_get_contents($serverinfofile);
 
-$is_can_upload_gif = false;
-if (extension_loaded('imagick')) {
-    $is_can_upload_gif = true;
-}
+$is_can_upload_gif = checkWebpTool('gif2webp')['available'];
+$is_can_upload_anim_webp = checkWebpTool('webpmux')['available'];
 
 // データベースに接続
 try {
@@ -139,6 +137,7 @@ $count4 = $result4->num_rows;
     <p>ファイルサイズの上限 : <?php echo x1024(x1024(File_MaxUploadSize()));?>MB</p>
     <p>ユーズの文字数の上限 : <?php echo $mojisize;?>文字</p>
     <p>GIFアニメーション画像のアップロード : <?php if($is_can_upload_gif){echo "可能";}else{echo "不可";};?></p>
+    <p>Webpアニメーション画像のアップロード : <?php if($is_can_upload_anim_webp){echo "可能";}else{echo "不可";};?></p>
     <hr>
 
     <h4>管理者情報</h4>
