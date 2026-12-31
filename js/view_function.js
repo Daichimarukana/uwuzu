@@ -66,11 +66,12 @@ async function replaceMentions(text) {
                 },
                 dataType: 'json',
                 timeout: 300000,
-                success: function (response) {
+                success: async function (response) {
                     if (response.success && response.users) {
                         for (const [name, userInfo] of Object.entries(response.users)) {
                             if (userInfo && userInfo.userid && userInfo.username) {
-                                mentionCache[name] = `<a href="/@${userInfo.userid}" class="mta">@${userInfo.username}</a>`;
+                                const emoji_replaced_username = await replaceCustomEmojis(userInfo.username);
+                                mentionCache[name] = `<a href="/@${userInfo.userid}" class="mta">@${emoji_replaced_username}</a>`;
                             } else {
                                 mentionCache[name] = `@${name}`;
                             }
@@ -91,7 +92,7 @@ async function replaceMentions(text) {
     text = text.replace(mentionRegex, (match, userid, domain) => {
         if (domain) {
             const cacheKey = `${userid}@${domain}`;
-            return mentionCache[cacheKey] || match; 
+            return mentionCache[cacheKey] || match;
         } else {
             return mentionCache[userid] || match;
         }
@@ -215,11 +216,11 @@ async function replaceCustomEmojis(text) {
     return text;
 }
 
-function saveLocalstorage(key, value, pagepath){
+function saveLocalstorage(key, value, pagepath) {
     try {
         const valueToSave = value;
         const now = new Date();
-        
+
         const expirationTime = now.getTime() + (180 * 24 * 60 * 60 * 1000);
 
         const dataToStore = {
@@ -227,7 +228,7 @@ function saveLocalstorage(key, value, pagepath){
             expiresAt: expirationTime
         };
 
-        if(pagepath === true){
+        if (pagepath === true) {
             key = key + "_" + location.pathname;
         }
 
@@ -240,7 +241,7 @@ function saveLocalstorage(key, value, pagepath){
 
 function getLocalstorage(key, pagepath) {
     try {
-        if(pagepath === true){
+        if (pagepath === true) {
             key = key + "_" + location.pathname;
         }
 
@@ -265,10 +266,10 @@ function getLocalstorage(key, pagepath) {
 
 function deleteLocalstorage(key, pagepath) {
     try {
-        if(pagepath === true){
+        if (pagepath === true) {
             key = key + "_" + location.pathname;
         }
-        
+
         localStorage.removeItem(key);
         return true;
     } catch (e) {
@@ -347,7 +348,7 @@ function formatMarkdown(text) {
     text = text.replace(/@([a-zA-Z0-9_]+)(?:@([a-zA-Z0-9_.-]+))?/g, (match) => {
         return createPlaceholder(match);
     });
-    
+
     // カスタム絵文字 (:emoji:)
     text = text.replace(/:([a-zA-Z0-9_]+):/g, (match) => {
         return createPlaceholder(match);
@@ -365,7 +366,7 @@ function formatMarkdown(text) {
     });
 
     // ハッシュタグ
-    text = text.replace(/(^|[^a-zA-Z0-9_])#([a-zA-Z0-9ぁ-んァ-ン一-龥ー_]+)/gu, function (match, before, tag) {
+    text = text.replace(/(^|[^\w])#([^\s# ]+)/gu, function (match, before, tag) {
         const encodedTag = encodeURIComponent("#" + tag);
         const html = `${before}<a href="/search?q=${encodedTag}" class="hashtags">#${tag}</a>`;
         return createPlaceholder(html);
@@ -400,7 +401,7 @@ function formatMarkdown(text) {
         line = line.trim();
         return line === '' ? '<br>' : `<p>${line}</p>`;
     });
-    
+
     let final = lines.join('');
 
     for (const key in placeholders) {
@@ -466,7 +467,8 @@ async function YouTube_and_nicovideo_Links(postText) {
                     embedCode = `<div class="youtube_and_nicovideo_player"><iframe src="https://www.youtube-nocookie.com/embed/${videoId}?start=${videoTime}" rel="0" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe></div>`;
                     embeddedOnce = true;
                 }
-            } else if (['nicovideo.jp', 'nico.ms'].includes(host)) {
+
+            } else if (['nicovideo.jp', 'nico.ms', 'sp.nicovideo.jp'].includes(host)) {
                 if (parsed.pathname.includes('/watch/')) {
                     videoId = parsed.pathname.split('/watch/')[1];
                     iframe = true;
@@ -495,7 +497,7 @@ async function YouTube_and_nicovideo_Links(postText) {
                     embedCode = `<div id="${placeholderId}" class="youtube_and_nicovideo_player">
                                     <p>Loading ${provider.name}...</p>
                                  </div>`;
-                    
+
                     fetchOEmbed(url, provider.name, placeholderId, provider.api);
                     embeddedOnce = true;
                 }
@@ -533,10 +535,10 @@ function formatSmartDate(datetimeStr) {
     if (future && diffAbs < 60 * 1000) return "まもなく";
     if (future && diffAbs < 60 * 60 * 1000) return `${Math.floor(diffAbs / 1000 / 60)}分後`;
 
+    if (y === nowY && m === 0 && d === 1) return `元日 ${hhmm}`;
+
     if (dayDiff === 0) return `今日 ${hhmm}`;
     if (dayDiff === 1) return `明日 ${hhmm}`;
-
-    if (!future && y === nowY && m === 0 && d === 1) return `元日 ${hhmm}`;
 
     if (y === nowY) return `${pad(m + 1)}/${pad(d)} ${hhmm}`;
 
@@ -544,17 +546,17 @@ function formatSmartDate(datetimeStr) {
 }
 
 function getOnlineStatus(userdata) {
-    if (userdata["online_status"]){
-        if(userdata["online_status"] == "Online") {
+    if (userdata["online_status"]) {
+        if (userdata["online_status"] == "Online") {
             return `<div class="status green" title="オンライン"></div>`;
-        }else if(userdata["online_status"] == "Away"){
+        } else if (userdata["online_status"] == "Away") {
             return `<div class="status yellow" title="離席中"></div>`;
-        }else if(userdata["online_status"] == "Offline"){
+        } else if (userdata["online_status"] == "Offline") {
             return `<div class="status gray" title="オフライン"></div>`;
-        }else{
+        } else {
             return "";
         }
-    }else{
+    } else {
         return "";
     }
 }
@@ -576,7 +578,7 @@ function getBotIcon(userdata) {
 function getAIBlockFlag(userdata) {
     if (userdata["is_aiblock"] && userdata["is_aiblock"] == true) {
         return `data-aiblock = "true"`;
-    }else{
+    } else {
         return `data-aiblock = "false"`;
     }
 }
@@ -933,29 +935,29 @@ async function createUeuseHtml(ueuse, selectedUniqid = null) {
                 if (img4.length > 0) {
                     img_html = `<div class="photo4">
                         <a>
-                            <img src="`+ img1 + `" alt="画像1" title="画像1" data-id="1" `+ AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
+                            <img src="`+ img1 + `" alt="画像1" title="画像1" data-id="1" ` + AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
                         </a>
                         <a>
-                            <img src="`+ img2 + `" alt="画像2" title="画像2" data-id="2" `+ AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
+                            <img src="`+ img2 + `" alt="画像2" title="画像2" data-id="2" ` + AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
                         </a>
                         <a>
-                            <img src="`+ img3 + `" alt="画像3" title="画像3" data-id="3" `+ AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
+                            <img src="`+ img3 + `" alt="画像3" title="画像3" data-id="3" ` + AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
                         </a>
                         <a>
-                            <img src="`+ img4 + `" alt="画像4" title="画像4" data-id="4" `+ AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
+                            <img src="`+ img4 + `" alt="画像4" title="画像4" data-id="4" ` + AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
                         </a>
                     </div>`;
                 } else {
                     img_html = `<div class="photo3">
                                     <a>
-                                        <img src="`+ img1 + `" alt="画像1" title="画像1" data-id="1" `+ AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
+                                        <img src="`+ img1 + `" alt="画像1" title="画像1" data-id="1" ` + AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
                                     </a>
                                     <a>
-                                        <img src="`+ img2 + `" alt="画像2" title="画像2" data-id="2" `+ AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
+                                        <img src="`+ img2 + `" alt="画像2" title="画像2" data-id="2" ` + AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
                                     </a>
                                     <div class="photo3_btm">
                                         <a>
-                                            <img src="`+ img3 + `" alt="画像3" title="画像3" data-id="3" `+ AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
+                                            <img src="`+ img3 + `" alt="画像3" title="画像3" data-id="3" ` + AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
                                         </a>
                                     </div>
                                 </div>`;
@@ -963,17 +965,17 @@ async function createUeuseHtml(ueuse, selectedUniqid = null) {
             } else {
                 img_html = `<div class="photo2">
                                 <a>
-                                    <img src="`+ img1 + `" alt="画像1" title="画像1" data-id="1" `+ AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
+                                    <img src="`+ img1 + `" alt="画像1" title="画像1" data-id="1" ` + AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
                                 </a>
                                 <a>
-                                    <img src="`+ img2 + `" alt="画像2" title="画像2" data-id="2" `+ AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
+                                    <img src="`+ img2 + `" alt="画像2" title="画像2" data-id="2" ` + AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
                                 </a>
                             </div>`;
             }
         } else {
             img_html = `<div class="photo1">
                             <a>
-                                <img src="`+ img1 + `" alt="画像1" title="画像1" data-id="1" `+ AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
+                                <img src="`+ img1 + `" alt="画像1" title="画像1" data-id="1" ` + AIBlock + ` id="ueuse_image" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/image_404.png'">
                             </a>
                         </div>`;
         }
@@ -1036,7 +1038,7 @@ async function createUeuseHtml(ueuse, selectedUniqid = null) {
                 <div class="flebox">
                     <a href="/@`+ userid + `">
                         <img src="` + iconurl + `" onerror="this.onerror=null;this.src='../img/sysimage/errorimage/icon_404.png'">
-                        `+ online_status +`
+                        `+ online_status + `
                     </a>
                     <a href="/@`+ userid + `"><div class="u_name">` + await replaceCustomEmojis(username) + `</div></a>
                     <div class="idbox">
@@ -1121,10 +1123,10 @@ async function createNotificationHtml(notification) {
     let userid = notification["userdata"]["userid"];
 
     let userid_url = "";
-    if(userid == "uwuzu-fromsys"){
+    if (userid == "uwuzu-fromsys") {
         userid_url = "/rule/serverabout";
-    }else{
-        userid_url = "/@"+userid;
+    } else {
+        userid_url = "/@" + userid;
     }
 
     let username = notification["userdata"]["username"];

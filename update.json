@@ -1,14 +1,12 @@
 {
     "software": "uwuzu",
-    "version": "1.6.16",
-    "release_date": "2026/12/09",
-    "release_notes": "このアップデートには、画像のアップロードが異常に重くなってしまう不具合の修正と、動作の高速化が見込める改善が含まれます。\n詳細はリリースノートをご確認ください。",
+    "version": "1.6.17",
+    "release_date": "2027/01/01",
+    "release_notes": "このアップデートには、ユーズの日時表示で元日なのにもかかわらず、「元日」と表示されない問題の修正が含まれます。\n詳細はリリースノートをご確認ください。",
     "notices": "このアップデートにデータベース構造の更新は必要ありません！\nアップデート前にデータのバックアップを行うことをおすすめします！",
     "files": {
         "overwrite": [
-            "/function/function.php",
-            "/nextpage/ueusetimeline.php",
-            "/rule/serverabout.php",
+            "/js/view_function.js",
             "/server/uwuzuabout.txt",
             "/server/uwuzuinfo.txt",
             "/server/uwuzurelease.txt"
